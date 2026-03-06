@@ -82,6 +82,7 @@ static const MemMapEntry virt_memmap[] = {
     [VIRT_APLIC_S] =      {  0xd000000, APLIC_SIZE(VIRT_CPUS_MAX) },
     [VIRT_UART0] =        { 0x10000000,         0x100 },
     [VIRT_VIRTIO] =       { 0x10001000,        0x1000 },
+    [VIRT_IOPMP] =        { 0x10200000,       0x10000 },
     [VIRT_FW_CFG] =       { 0x10100000,          0x18 },
     [VIRT_FLASH] =        { 0x20000000,     0x4000000 },
     [VIRT_IMSIC_M] =      { 0x24000000, VIRT_IMSIC_MAX_SIZE },
@@ -1620,6 +1621,9 @@ static void virt_machine_init(MachineState *machine)
             memmap[VIRT_VIRTIO].base + i * memmap[VIRT_VIRTIO].size,
             qdev_get_gpio_in(virtio_irqchip, VIRTIO_IRQ + i));
     }
+
+    sysbus_create_simple("riscv-iopmp", memmap[VIRT_IOPMP].base,
+                         qdev_get_gpio_in(mmio_irqchip, IOPMP_IRQ));
 
     gpex_pcie_init(system_memory, pcie_irqchip, s);
 

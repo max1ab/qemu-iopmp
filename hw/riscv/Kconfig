@@ -1,6 +1,9 @@
 config RISCV_IOMMU
     bool
 
+config RISCV_IOPMP
+    bool
+
 config RISCV_NUMA
     bool
 
@@ -50,6 +53,7 @@ config RISCV_VIRT
     select SERIAL_MM
     select RISCV_ACLINT
     select RISCV_APLIC
+    select RISCV_IOPMP
     select RISCV_IOMMU
     select RISCV_IMSIC
     select SIFIVE_PLIC
