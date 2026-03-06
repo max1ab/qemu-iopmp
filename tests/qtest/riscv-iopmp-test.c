@@ -241,13 +241,25 @@ static void test_iopmp_entrylck_monotonic_and_lock(void)
     g_assert_cmpuint(iopmp_read32(IOPMP_REG_ENTRYLCK), ==, locked);
 }
 
+static void test_iopmp_default_off(void)
+{
+    QTestState *qts = qtest_init("-machine virt");
+    g_autofree char *qtree = qtest_hmp(qts, "info qtree");
+
+    g_assert_null(strstr(qtree, "riscv-iopmp"));
+
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
 
     g_test_init(&argc, &argv, NULL);
 
-    qtest_start("-machine virt");
+    qtest_add_func("/riscv-iopmp/machine/default-off", test_iopmp_default_off);
+
+    qtest_start("-machine virt,iopmp=on");
 
     qtest_add_func("/riscv-iopmp/reg/version-readable", test_iopmp_version_readable);
     qtest_add_func("/riscv-iopmp/reg/info-layout", test_iopmp_info_register_layout);

@@ -97,6 +97,18 @@ command line:
 Refer to :ref:`riscv-iommu` for more information on how the RISC-V IOMMU support
 works.
 
+riscv-iopmp support
+-------------------
+
+The board can expose the ``riscv-iopmp`` SysBus device with the following
+command line:
+
+.. code-block:: bash
+
+  $ qemu-system-riscv64 -M virt,iopmp=on
+
+The ``iopmp`` machine option is disabled by default.
+
 Machine-specific options
 ------------------------
 
@@ -128,6 +140,12 @@ The following machine-specific options are supported:
   The number of per-HART VS-level AIA IMSIC pages to be emulated for a guest
   having AIA IMSIC (i.e. "aia=aplic-imsic" selected). When not specified,
   the default number of per-HART VS-level AIA IMSIC pages is 0.
+
+- iopmp=[on|off]
+
+  When this option is "on", the ``riscv-iopmp`` SysBus device is created at
+  its standard ``virt`` MMIO address and IRQ. When not specified, this option
+  is assumed to be "off".
 
 Running Linux kernel
 --------------------

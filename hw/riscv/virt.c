@@ -1622,8 +1622,10 @@ static void virt_machine_init(MachineState *machine)
             qdev_get_gpio_in(virtio_irqchip, VIRTIO_IRQ + i));
     }
 
-    sysbus_create_simple("riscv-iopmp", memmap[VIRT_IOPMP].base,
-                         qdev_get_gpio_in(mmio_irqchip, IOPMP_IRQ));
+    if (s->have_iopmp) {
+        sysbus_create_simple("riscv-iopmp", memmap[VIRT_IOPMP].base,
+                             qdev_get_gpio_in(mmio_irqchip, IOPMP_IRQ));
+    }
 
     gpex_pcie_init(system_memory, pcie_irqchip, s);
 
@@ -1667,6 +1669,7 @@ static void virt_machine_instance_init(Object *obj)
     s->oem_id = g_strndup(ACPI_BUILD_APPNAME6, 6);
     s->oem_table_id = g_strndup(ACPI_BUILD_APPNAME8, 8);
     s->acpi = ON_OFF_AUTO_AUTO;
+    s->have_iopmp = false;
 }
 
 static char *virt_get_aia_guests(Object *obj, Error **errp)
@@ -1737,6 +1740,20 @@ static void virt_set_aclint(Object *obj, bool value, Error **errp)
     RISCVVirtState *s = RISCV_VIRT_MACHINE(obj);
 
     s->have_aclint = value;
+}
+
+static bool virt_get_iopmp(Object *obj, Error **errp)
+{
+    RISCVVirtState *s = RISCV_VIRT_MACHINE(obj);
+
+    return s->have_iopmp;
+}
+
+static void virt_set_iopmp(Object *obj, bool value, Error **errp)
+{
+    RISCVVirtState *s = RISCV_VIRT_MACHINE(obj);
+
+    s->have_iopmp = value;
 }
 
 bool virt_is_acpi_enabled(RISCVVirtState *s)
@@ -1833,6 +1850,12 @@ static void virt_machine_class_init(ObjectClass *oc, void *data)
                                           "(TCG only) Set on/off to "
                                           "enable/disable emulating "
                                           "ACLINT devices");
+
+    object_class_property_add_bool(oc, "iopmp", virt_get_iopmp,
+                                   virt_set_iopmp);
+    object_class_property_set_description(oc, "iopmp",
+                                          "Set on/off to enable/disable "
+                                          "the RISC-V IOPMP device");
 
     object_class_property_add_str(oc, "aia", virt_get_aia,
                                   virt_set_aia);

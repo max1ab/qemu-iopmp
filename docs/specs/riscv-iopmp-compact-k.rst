@@ -39,7 +39,7 @@ Integration Profile
 Machine integration
 ~~~~~~~~~~~~~~~~~~~
 
-- Machine: ``-M virt``
+- Machine: ``-M virt,iopmp=on``
 - MMIO base: ``0x10200000``
 - MMIO size: ``0x10000`` (64 KiB)
 - One IRQ output line is exposed and wired on ``virt`` to IRQ ``12``.
@@ -294,4 +294,3 @@ QTests must assert at least:
 - IRQ assert/deassert behavior linked to ``ERR_REQINFO.v`` and
   ``ERR_CFG.ie/ire/iwe`` gating
 - local suppression behavior via ``ENTRY_CFG.sire/siwe``
-
