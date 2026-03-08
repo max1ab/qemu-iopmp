@@ -33,6 +33,7 @@
 #include "target/riscv/pmu.h"
 #include "hw/riscv/riscv_hart.h"
 #include "hw/riscv/iommu.h"
+#include "hw/riscv/riscv-iopmp.h"
 #include "hw/riscv/virt.h"
 #include "hw/riscv/boot.h"
 #include "hw/riscv/numa.h"
@@ -83,6 +84,7 @@ static const MemMapEntry virt_memmap[] = {
     [VIRT_UART0] =        { 0x10000000,         0x100 },
     [VIRT_VIRTIO] =       { 0x10001000,        0x1000 },
     [VIRT_IOPMP] =        { 0x10200000,       0x10000 },
+    [VIRT_IOPMP_TEST] =   { 0x10210000,        0x1000 },
     [VIRT_FW_CFG] =       { 0x10100000,          0x18 },
     [VIRT_FLASH] =        { 0x20000000,     0x4000000 },
     [VIRT_IMSIC_M] =      { 0x24000000, VIRT_IMSIC_MAX_SIZE },
@@ -1623,8 +1625,25 @@ static void virt_machine_init(MachineState *machine)
     }
 
     if (s->have_iopmp) {
-        sysbus_create_simple("riscv-iopmp", memmap[VIRT_IOPMP].base,
-                             qdev_get_gpio_in(mmio_irqchip, IOPMP_IRQ));
+        DeviceState *dev = qdev_new(TYPE_RISCV_IOPMP);
+        SysBusDevice *sysbus = SYS_BUS_DEVICE(dev);
+
+        object_property_add_child(OBJECT(machine), "iopmp-device", OBJECT(dev));
+        sysbus_realize_and_unref(sysbus, &error_fatal);
+        sysbus_mmio_map(sysbus, 0, memmap[VIRT_IOPMP].base);
+        sysbus_connect_irq(sysbus, 0, qdev_get_gpio_in(mmio_irqchip, IOPMP_IRQ));
+
+        if (qtest_enabled()) {
+            DeviceState *testdev = qdev_new("riscv-iopmp-testdev");
+            SysBusDevice *testbus = SYS_BUS_DEVICE(testdev);
+
+            object_property_add_child(OBJECT(machine), "iopmp-requester",
+                                      OBJECT(testdev));
+            object_property_set_link(OBJECT(testdev), "iopmp", OBJECT(dev),
+                                     &error_fatal);
+            sysbus_realize_and_unref(testbus, &error_fatal);
+            sysbus_mmio_map(testbus, 0, memmap[VIRT_IOPMP_TEST].base);
+        }
     }
 
     gpex_pcie_init(system_memory, pcie_irqchip, s);

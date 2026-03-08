@@ -78,6 +78,7 @@ enum {
     VIRT_UART0,
     VIRT_VIRTIO,
     VIRT_IOPMP,
+    VIRT_IOPMP_TEST,
     VIRT_FW_CFG,
     VIRT_IMSIC_M,
     VIRT_IMSIC_S,

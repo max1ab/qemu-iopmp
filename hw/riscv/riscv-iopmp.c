@@ -7,11 +7,12 @@
  */
 
 #include "qemu/osdep.h"
+#include "exec/memory.h"
+#include "hw/qdev-properties.h"
+#include "hw/riscv/riscv-iopmp.h"
 #include "hw/sysbus.h"
+#include "hw/irq.h"
 #include "qapi/error.h"
-
-#define TYPE_RISCV_IOPMP "riscv-iopmp"
-OBJECT_DECLARE_SIMPLE_TYPE(RISCVIOPMPState, RISCV_IOPMP)
 
 #define IOPMP_REG_SIZE              0x10000
 
@@ -65,6 +66,36 @@ OBJECT_DECLARE_SIMPLE_TYPE(RISCVIOPMPState, RISCV_IOPMP)
 
 #define IOPMP_ENTRY_CFG_IMPL_MASK   0x7B
 #define IOPMP_ERR_CFG_IMPL_MASK     0x6F
+#define IOPMP_ERR_REQINFO_V         (1u << 0)
+#define IOPMP_ERR_REQINFO_TTYPE_SHIFT 1
+#define IOPMP_ERR_REQINFO_ETYPE_SHIFT 8
+
+#define IOPMP_ERR_CFG_IE            (1u << 1)
+#define IOPMP_ERR_CFG_IRE           (1u << 2)
+#define IOPMP_ERR_CFG_IWE           (1u << 3)
+#define IOPMP_ERR_CFG_RRE           (1u << 5)
+#define IOPMP_ERR_CFG_RWE           (1u << 6)
+
+#define IOPMP_ENTRY_CFG_R           (1u << 0)
+#define IOPMP_ENTRY_CFG_W           (1u << 1)
+#define IOPMP_ENTRY_CFG_A_SHIFT     3
+#define IOPMP_ENTRY_CFG_A_MASK      (0x3u << IOPMP_ENTRY_CFG_A_SHIFT)
+#define IOPMP_ENTRY_CFG_SIRE        (1u << 5)
+#define IOPMP_ENTRY_CFG_SIWE        (1u << 6)
+
+#define IOPMP_TTYPE_READ            1
+#define IOPMP_TTYPE_WRITE           2
+
+#define IOPMP_ETYPE_READ            0x01
+#define IOPMP_ETYPE_WRITE           0x02
+#define IOPMP_ETYPE_PARTIAL         0x04
+#define IOPMP_ETYPE_NOT_HIT         0x05
+#define IOPMP_ETYPE_UNKNOWN_RRID    0x06
+
+#define IOPMP_A_OFF                 0
+#define IOPMP_A_TOR                 1
+#define IOPMP_A_NA4                 2
+#define IOPMP_A_NAPOT               3
 
 typedef struct RISCVIOPMPState {
     SysBusDevice parent_obj;
@@ -75,7 +106,11 @@ typedef struct RISCVIOPMPState {
     bool hwcfg0_enable;
     uint32_t err_cfg;
     uint32_t err_reqinfo;
+    uint32_t err_reqaddr;
+    uint32_t err_reqaddrh;
+    uint32_t err_reqid;
     uint32_t entrylck;
+    bool err_irq_state;
 
     uint32_t entry_addr[IOPMP_ENTRY_NUM];
     uint32_t entry_addrh[IOPMP_ENTRY_NUM];
@@ -106,6 +141,94 @@ static bool iopmp_entry_is_locked(RISCVIOPMPState *s, uint32_t index)
     uint32_t f = (s->entrylck >> 1) & 0xFFFF;
 
     return index < f;
+}
+
+static uint64_t iopmp_entry_addr(const RISCVIOPMPState *s, uint32_t index)
+{
+    return s->entry_addr[index] | ((uint64_t)s->entry_addrh[index] << 32);
+}
+
+static void iopmp_set_irq(RISCVIOPMPState *s, bool level)
+{
+    s->err_irq_state = level;
+    qemu_set_irq(s->irq, level);
+}
+
+static bool iopmp_decode_region(const RISCVIOPMPState *s, uint32_t index,
+                                uint64_t *start, uint64_t *end)
+{
+    uint64_t addr = iopmp_entry_addr(s, index);
+    uint32_t cfg = s->entry_cfg[index];
+    uint32_t mode = (cfg & IOPMP_ENTRY_CFG_A_MASK) >> IOPMP_ENTRY_CFG_A_SHIFT;
+    uint64_t prev_addr;
+    uint32_t ones;
+    uint64_t size;
+
+    switch (mode) {
+    case IOPMP_A_OFF:
+        return false;
+    case IOPMP_A_TOR:
+        prev_addr = (index % IOPMP_K) ? iopmp_entry_addr(s, index - 1) : 0;
+        *start = prev_addr;
+        *end = addr;
+        return *start < *end;
+    case IOPMP_A_NA4:
+        *start = addr;
+        *end = addr + 4;
+        return true;
+    case IOPMP_A_NAPOT:
+        ones = cto64(addr);
+        size = 1ULL << (ones + 3);
+        *start = addr & ~(size - 1);
+        *end = *start + size;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool iopmp_range_matches_any(const RISCVIOPMPState *s, uint32_t index,
+                                    uint64_t addr, uint32_t size)
+{
+    uint64_t start, end;
+    uint64_t req_end = addr + size;
+
+    if (!iopmp_decode_region(s, index, &start, &end)) {
+        return false;
+    }
+
+    return addr < end && req_end > start;
+}
+
+static bool iopmp_range_matches_all(const RISCVIOPMPState *s, uint32_t index,
+                                    uint64_t addr, uint32_t size)
+{
+    uint64_t start, end;
+    uint64_t req_end = addr + size;
+
+    if (!iopmp_decode_region(s, index, &start, &end)) {
+        return false;
+    }
+
+    return addr >= start && req_end <= end;
+}
+
+static void iopmp_capture_fault(RISCVIOPMPState *s, uint32_t rrid, uint64_t addr,
+                                uint32_t index, uint32_t ttype, uint32_t etype,
+                                bool raise_irq)
+{
+    if (s->err_reqinfo & IOPMP_ERR_REQINFO_V) {
+        return;
+    }
+
+    s->err_reqinfo = IOPMP_ERR_REQINFO_V |
+                     (ttype << IOPMP_ERR_REQINFO_TTYPE_SHIFT) |
+                     (etype << IOPMP_ERR_REQINFO_ETYPE_SHIFT);
+    s->err_reqaddr = addr & 0xffffffffu;
+    s->err_reqaddrh = addr >> 32;
+    s->err_reqid = (MIN(rrid, 0xffffu) & 0xffffu) |
+                   ((index & 0xffffu) << 16);
+    iopmp_set_irq(s, raise_irq);
 }
 
 static uint64_t riscv_iopmp_read(void *opaque, hwaddr addr, unsigned size)
@@ -144,10 +267,11 @@ static uint64_t riscv_iopmp_read(void *opaque, hwaddr addr, unsigned size)
     case IOPMP_REG_ERR_REQINFO:
         return s->err_reqinfo;
     case IOPMP_REG_ERR_REQADDR:
+        return s->err_reqaddr;
     case IOPMP_REG_ERR_REQADDRH:
-        return 0;
+        return s->err_reqaddrh;
     case IOPMP_REG_ERR_REQID:
-        return 0xFFFF0000;
+        return s->err_reqid;
     case IOPMP_REG_ERR_MFR:
         return 0;
 
@@ -233,6 +357,7 @@ static void riscv_iopmp_write(void *opaque, hwaddr addr, uint64_t value,
     case IOPMP_REG_ERR_REQINFO:
         if (v & 0x1) {
             s->err_reqinfo &= ~0x1u;
+            iopmp_set_irq(s, false);
         }
         return;
     case IOPMP_REG_ERR_REQADDR:
@@ -296,7 +421,11 @@ static void riscv_iopmp_reset(DeviceState *dev)
     s->hwcfg0_enable = false;
     s->err_cfg = 0;
     s->err_reqinfo = 0;
+    s->err_reqaddr = 0;
+    s->err_reqaddrh = 0;
+    s->err_reqid = 0xFFFF0000;
     s->entrylck = 0;
+    iopmp_set_irq(s, false);
     memset(s->entry_addr, 0, sizeof(s->entry_addr));
     memset(s->entry_addrh, 0, sizeof(s->entry_addrh));
     memset(s->entry_cfg, 0, sizeof(s->entry_cfg));
@@ -310,6 +439,88 @@ static void riscv_iopmp_realize(DeviceState *dev, Error **errp)
                           "riscv-iopmp-mmio", IOPMP_REG_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mmio);
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+}
+
+MemTxResult riscv_iopmp_access(RISCVIOPMPState *s, AddressSpace *as,
+                               uint32_t rrid, hwaddr addr, uint32_t size,
+                               bool is_write, uint8_t *buf)
+{
+    uint32_t ttype = is_write ? IOPMP_TTYPE_WRITE : IOPMP_TTYPE_READ;
+    uint32_t etype = 0;
+    uint32_t matched = 0xffffu;
+    bool raise_irq = false;
+    bool suppress_irq = false;
+    uint32_t first, last, index;
+    uint32_t cfg = 0;
+    MemTxResult result = MEMTX_OK;
+
+    if (!s->hwcfg0_enable) {
+        goto access;
+    }
+
+    if (rrid >= IOPMP_RRID_NUM) {
+        etype = IOPMP_ETYPE_UNKNOWN_RRID;
+        goto fault;
+    }
+
+    first = rrid * IOPMP_K;
+    last = first + IOPMP_K;
+    for (index = first; index < last; index++) {
+        if (!iopmp_range_matches_any(s, index, addr, size)) {
+            continue;
+        }
+
+        matched = index;
+        cfg = s->entry_cfg[index];
+        if (!iopmp_range_matches_all(s, index, addr, size)) {
+            etype = IOPMP_ETYPE_PARTIAL;
+        } else if (is_write && !(cfg & IOPMP_ENTRY_CFG_W)) {
+            etype = IOPMP_ETYPE_WRITE;
+        } else if (!is_write && !(cfg & IOPMP_ENTRY_CFG_R)) {
+            etype = IOPMP_ETYPE_READ;
+        } else {
+            goto access;
+        }
+
+        suppress_irq = is_write ? (cfg & IOPMP_ENTRY_CFG_SIWE)
+                                : (cfg & IOPMP_ENTRY_CFG_SIRE);
+        goto fault;
+    }
+
+    etype = IOPMP_ETYPE_NOT_HIT;
+
+fault:
+    if (is_write) {
+        raise_irq = !suppress_irq &&
+                    (s->err_cfg & IOPMP_ERR_CFG_IE) &&
+                    (s->err_cfg & IOPMP_ERR_CFG_IWE);
+        iopmp_capture_fault(s, rrid, addr, matched, ttype, etype, raise_irq);
+        if (s->err_cfg & IOPMP_ERR_CFG_RWE) {
+            return MEMTX_OK;
+        }
+    } else {
+        raise_irq = !suppress_irq &&
+                    (s->err_cfg & IOPMP_ERR_CFG_IE) &&
+                    (s->err_cfg & IOPMP_ERR_CFG_IRE);
+        iopmp_capture_fault(s, rrid, addr, matched, ttype, etype, raise_irq);
+        if (s->err_cfg & IOPMP_ERR_CFG_RRE) {
+            memset(buf, 0, size);
+            return MEMTX_OK;
+        }
+    }
+
+    return MEMTX_ERROR;
+
+access:
+    if (is_write) {
+        result = address_space_write(as, addr, MEMTXATTRS_UNSPECIFIED,
+                                     buf, size);
+    } else {
+        result = address_space_read(as, addr, MEMTXATTRS_UNSPECIFIED,
+                                    buf, size);
+    }
+
+    return result;
 }
 
 static void riscv_iopmp_class_init(ObjectClass *klass, void *data)
