@@ -1636,13 +1636,19 @@ static void virt_machine_init(MachineState *machine)
         if (qtest_enabled()) {
             DeviceState *testdev = qdev_new("riscv-iopmp-testdev");
             SysBusDevice *testbus = SYS_BUS_DEVICE(testdev);
+            unsigned int testdev_mmio_index;
 
             object_property_add_child(OBJECT(machine), "iopmp-requester",
                                       OBJECT(testdev));
             object_property_set_link(OBJECT(testdev), "iopmp", OBJECT(dev),
                                      &error_fatal);
+
             sysbus_realize_and_unref(testbus, &error_fatal);
-            sysbus_mmio_map(testbus, 0, memmap[VIRT_IOPMP_TEST].base);
+
+            testdev_mmio_index = testbus->num_mmio - 1;
+
+            sysbus_mmio_map(testbus, testdev_mmio_index,
+                            memmap[VIRT_IOPMP_TEST].base);
         }
     }
 

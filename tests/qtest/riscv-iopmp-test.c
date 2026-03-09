@@ -194,6 +194,12 @@ static uint16_t iopmp_hwcfg1_entry_num(void)
     return iopmp_read32(IOPMP_REG_HWCFG1) >> 16;
 }
 
+static void iopmp_test_reset_state(void)
+{
+    qtest_qmp_assert_success(global_qtest, "{ 'execute': 'system_reset' }");
+    qtest_qmp_eventwait(global_qtest, "RESET");
+}
+
 static void test_iopmp_version_readable(void)
 {
     /* Exact VERSION/IMPLEMENTATION values are implementation-defined. */
@@ -380,6 +386,8 @@ static void test_iopmp_default_off(void)
 
 static void test_iopmp_access_allow_read_write(void)
 {
+    iopmp_test_reset_state();
+
     writel(TEST_TARGET_ADDR, 0x11223344);
     iopmp_program_entry(0, TEST_TARGET_ADDR,
                         iopmp_make_entry_cfg(true, true, IOPMP_A_NA4,
@@ -397,6 +405,8 @@ static void test_iopmp_access_allow_read_write(void)
 static void test_iopmp_priority_and_permission_deny(void)
 {
     uint32_t reqinfo;
+
+    iopmp_test_reset_state();
 
     iopmp_program_entry(0, TEST_TARGET_ADDR,
                         iopmp_make_entry_cfg(false, false, IOPMP_A_NA4,
@@ -419,6 +429,8 @@ static void test_iopmp_partial_hit_and_not_hit(void)
 {
     uint32_t reqinfo;
 
+    iopmp_test_reset_state();
+
     iopmp_program_entry(0, TEST_TARGET_ADDR,
                         iopmp_make_entry_cfg(true, true, IOPMP_A_NA4,
                                              false, false));
@@ -440,6 +452,8 @@ static void test_iopmp_unknown_rrid_and_first_fault_retention(void)
 {
     uint32_t reqinfo;
 
+    iopmp_test_reset_state();
+
     iopmp_program_entry(0, TEST_TARGET_ADDR,
                         iopmp_make_entry_cfg(false, false, IOPMP_A_NA4,
                                              false, false));
@@ -451,22 +465,25 @@ static void test_iopmp_unknown_rrid_and_first_fault_retention(void)
     g_assert_cmphex(iopmp_read32(IOPMP_REG_ERR_REQID), ==, 0xffff0008);
     g_assert_cmphex(iopmp_read32(IOPMP_REG_ERR_REQADDR), ==, TEST_TARGET_ADDR);
 
-    g_assert_cmpuint(iopmp_testdev_write(0, TEST_TARGET_ADDR_2, 4, 0xa5), !=, 0);
+    g_assert_cmpuint(iopmp_testdev_write(0, TEST_TARGET_ADDR, 4, 0xa5), !=, 0);
     g_assert_cmpuint(iopmp_err_reqinfo_etype(iopmp_read32(IOPMP_REG_ERR_REQINFO)),
                      ==, IOPMP_ETYPE_UNKNOWN_RRID);
     g_assert_cmphex(iopmp_read32(IOPMP_REG_ERR_REQADDR), ==, TEST_TARGET_ADDR);
 
     iopmp_clear_fault();
-    g_assert_cmpuint(iopmp_testdev_write(0, TEST_TARGET_ADDR_2, 4, 0xa5), !=, 0);
+    g_assert_cmpuint(iopmp_testdev_write(0, TEST_TARGET_ADDR, 4, 0xa5), !=, 0);
     reqinfo = iopmp_read32(IOPMP_REG_ERR_REQINFO);
     g_assert_cmpuint(iopmp_err_reqinfo_ttype(reqinfo), ==, IOPMP_TTYPE_WRITE);
     g_assert_cmpuint(iopmp_err_reqinfo_etype(reqinfo), ==, IOPMP_ETYPE_WRITE);
-    g_assert_cmphex(iopmp_read32(IOPMP_REG_ERR_REQADDR), ==, TEST_TARGET_ADDR_2);
+    g_assert_cmphex(iopmp_read32(IOPMP_REG_ERR_REQADDR), ==, TEST_TARGET_ADDR);
 }
 
 static void test_iopmp_irq_gating_and_suppression(void)
 {
-    qtest_irq_intercept_out(global_qtest, "/machine/iopmp-device");
+    iopmp_test_reset_state();
+
+    qtest_irq_intercept_out_named(global_qtest, "/machine/iopmp-device",
+                                  "sysbus-irq");
 
     iopmp_write32(IOPMP_REG_ERR_CFG, IOPMP_ERR_CFG_IE | IOPMP_ERR_CFG_IRE);
     iopmp_program_entry(0, TEST_TARGET_ADDR,
@@ -495,6 +512,8 @@ static void test_iopmp_irq_gating_and_suppression(void)
 
 static void test_iopmp_success_response_modes(void)
 {
+    iopmp_test_reset_state();
+
     writel(TEST_TARGET_ADDR, 0x12345678);
     iopmp_write32(IOPMP_REG_ERR_CFG, IOPMP_ERR_CFG_RRE | IOPMP_ERR_CFG_RWE);
     iopmp_program_entry(0, TEST_TARGET_ADDR,
