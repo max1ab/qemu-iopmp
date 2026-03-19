@@ -56,6 +56,7 @@ struct RISCVVirtState {
     int fdt_size;
     bool have_aclint;
     bool have_iopmp;
+    bool have_iopmp_demo;
     RISCVVirtAIAType aia_type;
     int aia_guests;
     char *oem_id;
